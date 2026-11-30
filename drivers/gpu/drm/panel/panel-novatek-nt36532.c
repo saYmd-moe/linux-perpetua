@@ -124,6 +124,107 @@ static void tb373fu_tianma_init(struct mipi_dsi_multi_context *ctx)
 	nt36532_write(ctx, 0xb3, 0x00);
 }
 
+/*
+ * The on-command of the TB371FC stock tree (ZUI 16.0.474), without its
+ * sleep-out and display-on. Every write is a DCS write, as there.
+ */
+static void tb371fc_tianma_init(struct mipi_dsi_multi_context *ctx)
+{
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xff, 0x20);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x32, 0x72);
+
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xff, 0x10);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x3b, 0x03, 0xb8, 0x1a, 0x0a, 0x0a, 0x00);
+
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xff, 0x27);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x13, 0x06);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xd0, 0x31);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xd1, 0x84);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xd2, 0x38);
+
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xff, 0x25);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x0f, 0x20);
+
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xff, 0x23);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xbc, 0x04, 0x00, 0x3c);
+
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xff, 0x10);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xfb, 0x01);
+
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xff, 0x23);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x00, 0x60);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x07, 0x20);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x08, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x09, 0xc2);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x10, 0x00);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x11, 0x03);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x12, 0x41);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x15, 0x64);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x16, 0x15);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x30, 0xff);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x31, 0xff);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x32, 0xff);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x33, 0xfc);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x34, 0xf9);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x35, 0xf5);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x36, 0xf2);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x37, 0xf0);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x38, 0xed);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x39, 0xeb);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x3a, 0xe8);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x3b, 0xe5);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x3d, 0xe3);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x3f, 0xe0);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x40, 0xde);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x41, 0xdb);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x58, 0xff);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x59, 0xff);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x5a, 0xfa);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x5b, 0xf7);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x5c, 0xf2);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x5d, 0xeb);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x5e, 0xe3);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x5f, 0xd9);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x60, 0xd1);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x61, 0xcc);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x62, 0xc7);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x63, 0xbf);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x64, 0xba);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x65, 0xb5);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x66, 0xb0);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x67, 0xab);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x19, 0x00);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x1a, 0x02);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x1b, 0x04);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x1c, 0x08);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x1d, 0x0e);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x1e, 0x14);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x1f, 0x18);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x20, 0x1e);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x21, 0x22);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x22, 0x26);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x23, 0x2a);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x24, 0x30);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x25, 0x34);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x26, 0x38);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x27, 0x3c);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x28, 0x3f);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x29, 0x10);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x2b, 0x28);
+
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xff, 0x10);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x51, 0x07, 0xff);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x53, 0x2c);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x55, 0x01);
+}
+
 static int nt36532_prepare(struct drm_panel *panel)
 {
 	struct nt36532 *nt = to_nt36532(panel);
@@ -375,7 +476,32 @@ static const struct nt36532_desc tb373fu_tianma = {
 	.init = tb373fu_tianma_init,
 };
 
+/*
+ * The 120 Hz mode of the stock tree. Each link carries 1472 pixels with
+ * porches of 201, 12 and 60; the host halves the horizontal timings of the
+ * full frame for each of its two links.
+ */
+static const struct drm_display_mode tb371fc_tianma_mode = {
+	DRM_MODE("2944x1840", DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
+		 (2944 + 402 + 24 + 120) * (1840 + 26 + 2 + 182) * 120 / 1000,
+		 2944, 2944 + 402, 2944 + 402 + 24, 2944 + 402 + 24 + 120, 0,
+		 1840, 1840 + 26, 1840 + 26 + 2, 1840 + 26 + 2 + 182, 0, 0),
+	.width_mm = 274,
+	.height_mm = 171,
+};
+
+static const struct nt36532_desc tb371fc_tianma = {
+	.mode = &tb371fc_tianma_mode,
+	.hs_rate = 1130000000,
+	.mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST |
+		      MIPI_DSI_MODE_LPM,
+	.init = tb371fc_tianma_init,
+	.prepare_prev_first = true,
+	.send_pps = true,
+};
+
 static const struct of_device_id nt36532_of_match[] = {
+	{ .compatible = "lenovo,tb371fc-tianma-nt36532", .data = &tb371fc_tianma },
 	{ .compatible = "lenovo,tb373fu-tianma-nt36532", .data = &tb373fu_tianma },
 	{ }
 };

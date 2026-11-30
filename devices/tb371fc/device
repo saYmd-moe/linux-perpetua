@@ -1,0 +1,6 @@
+# Lenovo Xiaoxin Pad Pro 12.7 (2023, Snapdragon 870).
+name='Lenovo Xiaoxin Pad Pro 12.7 (TB371FC)'
+vendor=qcom
+soc=sm8250
+# ZUI 16.0.474 boot.img uses header v2 with a raw Image, ramdisk and DTB.
+boot=android-v2

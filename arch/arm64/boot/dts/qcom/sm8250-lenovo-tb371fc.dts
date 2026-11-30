@@ -31,7 +31,9 @@
 		#size-cells = <2>;
 		ranges;
 
-		bootargs = "fw_devlink=permissive clk_ignore_unused pd_ignore_unused";
+		/* M1 DEBUG: keep the bootloader's display rails too. */
+		/* M3 DEBUG: no deep idle; show every initcall and probe. */
+		bootargs = "fw_devlink=permissive clk_ignore_unused pd_ignore_unused regulator_ignore_unused fbcon=font:TER16x32 cpuidle.off=1 initcall_debug loglevel=8 dd.dyndbg=+p";
 		stdout-path = &framebuffer0;
 
 		fdt-handoff {
@@ -70,6 +72,7 @@
 
 	qca6390-pmu {
 		compatible = "qcom,qca6390-pmu";
+		status = "disabled"; /* M3 DEBUG */
 		pinctrl-names = "default";
 		pinctrl-0 = <&bt_en_state>, <&wlan_en_state>;
 		vddaon-supply = <&vreg_s6a_0p95>;
@@ -117,7 +120,7 @@
 };
 
 &adsp {
-	status = "okay";
+	status = "disabled"; /* M3 DEBUG */
 	firmware-name = "qcom/sm8250/lenovo/tb371fc/adsp.mbn";
 };
 
@@ -484,28 +487,28 @@
 };
 
 &cdsp {
-	status = "okay";
+	status = "disabled"; /* M3 DEBUG */
 	firmware-name = "qcom/sm8250/lenovo/tb371fc/cdsp.mbn";
 };
 
 &gpi_dma0 {
-	status = "okay";
+	status = "disabled"; /* M3 DEBUG */
 };
 
 &gpi_dma1 {
-	status = "okay";
+	status = "disabled"; /* M3 DEBUG */
 };
 
 &gpi_dma2 {
-	status = "okay";
+	status = "disabled"; /* M3 DEBUG */
 };
 
 &gmu {
-	status = "okay";
+	status = "disabled"; /* M3 DEBUG */
 };
 
 &gpu {
-	status = "okay";
+	status = "disabled"; /* M3 DEBUG */
 };
 
 &gpu_zap_shader {
@@ -513,14 +516,14 @@
 };
 
 &i2c1 {
-	status = "okay";
+	status = "disabled"; /* M3 DEBUG */
 	clock-frequency = <1000000>;
 
 	/* hid-over-i2c ptp @ 60 */
 };
 
 &i2c3 {
-	status = "okay";
+	status = "disabled"; /* M3 DEBUG */
 	clock-frequency = <400000>;
 
 	fuel-gauge@55 {
@@ -530,7 +533,7 @@
 };
 
 &i2c4 {
-	status = "okay";
+	status = "disabled"; /* M3 DEBUG */
 	clock-frequency = <400000>;
 
 	/* onnn,redriver (DP out) @ 19 */
@@ -538,7 +541,7 @@
 };
 
 &i2c13 {
-	status = "okay";
+	status = "disabled"; /* M3 DEBUG */
 	clock-frequency = <1000000>;
 
 	keyboard-cover@60 {
@@ -560,7 +563,7 @@
 };
 
 &i2c15 {
-	status = "okay";
+	status = "disabled"; /* M3 DEBUG */
 	clock-frequency = <400000>;
 
 	typec-mux@1c {
@@ -596,7 +599,7 @@
 };
 
 &i2c19 {
-	status = "okay";
+	status = "disabled"; /* M3 DEBUG */
 	clock-frequency = <400000>;
 
 	typec-mux@42 {
@@ -613,12 +616,18 @@
 	};
 };
 
+/* M2 DEBUG: dispcc probe reprograms the display PLLs under the splash. */
+&dispcc {
+	status = "disabled";
+};
+
+/* M1 DEBUG: no panel yet; let simpledrm keep the splash. */
 &mdss {
-	status = "okay";
+	status = "disabled";
 };
 
 &mdss_dp {
-	status = "okay";
+	status = "disabled";
 };
 
 &mdss_dp_out {
@@ -645,7 +654,7 @@
 };
 
 &pm8150b_typec {
-	status = "okay";
+	status = "disabled"; /* M3 DEBUG */
 	vdd-pdphy-supply = <&vreg_l2a_3p1>;
 
 	connector {
@@ -708,7 +717,7 @@
 &pm8150b_vbus {
 	regulator-min-microamp = <500000>;
 	regulator-max-microamp = <3000000>;
-	status = "okay";
+	status = "disabled"; /* M3 DEBUG */
 };
 
 &pon_pwrkey {
@@ -722,24 +731,30 @@
 };
 
 &qupv3_id_0 {
-	status = "okay";
+	status = "disabled"; /* M3 DEBUG */
 };
 
 &qupv3_id_1 {
-	status = "okay";
+	status = "disabled"; /* M3 DEBUG */
 };
 
 &qupv3_id_2 {
-	status = "okay";
+	status = "disabled"; /* M3 DEBUG */
 };
 
 &slpi {
-	status = "okay";
+	status = "disabled"; /* M3 DEBUG */
 	firmware-name = "qcom/sm8250/lenovo/tb371fc/slpi.mbn";
 };
 
 &tlmm {
-	gpio-reserved-ranges = <40 4>;
+	/*
+	 * M4 DEBUG: TLMM probe hung/reset the SoC (M2, M3): gpiolib reads every
+	 * valid GPIO at registration, so a TZ-owned GPIO outside this list is
+	 * fatal. Reserve all 180 GPIOs (keeps ufs_reset, 180) until the secure
+	 * ones are known; nothing in this minimal tree uses a TLMM GPIO.
+	 */
+	gpio-reserved-ranges = <0 180>;
 
 	bt_en_state: bt-default-state {
 		pins = "gpio21";
@@ -759,7 +774,7 @@
 };
 
 &uart6 {
-	status = "okay";
+	status = "disabled"; /* M3 DEBUG */
 
 	bluetooth {
 		compatible = "qcom,qca6390-bt";
@@ -791,12 +806,22 @@
 };
 
 &usb_1 {
+	/*
+	 * M5 DEBUG: high speed only (M3) leaves no USB3 PIPE clock; the UDC
+	 * stayed "not attached" in M4. Use the UTMI clock instead.
+	 */
+	qcom,select-utmi-as-pipe-clk;
+
 	status = "okay";
 };
 
+/* M1 DEBUG: gadget only, independent of the Type-C stack. */
 &usb_1_dwc3 {
-	dr_mode = "otg";
-	usb-role-switch;
+	dr_mode = "peripheral";
+	/* M3 DEBUG: high speed only, no QMP combo PHY. */
+	maximum-speed = "high-speed";
+	phys = <&usb_1_hsphy>;
+	phy-names = "usb2-phy";
 };
 
 &usb_1_dwc3_hs_out {
@@ -812,7 +837,7 @@
 };
 
 &usb_1_qmpphy {
-	status = "okay";
+	status = "disabled"; /* M3 DEBUG */
 
 	vdda-phy-supply = <&vreg_l9a_1p2>;
 	vdda-pll-supply = <&vreg_l18a_0p8>;
@@ -825,3 +850,108 @@
 &usb_1_qmpphy_out {
 	remote-endpoint = <&redriver_phy_con_ss>;
 };
+
+/*
+ * M4 DEBUG: CoreSight (QDSS) is locked on this production unit: probing it
+ * hung CPU1 (M2) and reset the SoC (M3) right after deferred_probe_initcall.
+ */
+&{/soc@0/stm@6002000} {
+	status = "disabled";
+};
+
+&{/soc@0/tpda@6004000} {
+	status = "disabled";
+};
+
+&{/soc@0/funnel@6005000} {
+	status = "disabled";
+};
+
+&{/soc@0/funnel@6041000} {
+	status = "disabled";
+};
+
+&{/soc@0/funnel@6042000} {
+	status = "disabled";
+};
+
+&{/soc@0/funnel@6045000} {
+	status = "disabled";
+};
+
+&{/soc@0/replicator@6046000} {
+	status = "disabled";
+};
+
+&{/soc@0/etr@6048000} {
+	status = "disabled";
+};
+
+&{/soc@0/tpdm@684c000} {
+	status = "disabled";
+};
+
+&{/soc@0/funnel@6b04000} {
+	status = "disabled";
+};
+
+&{/soc@0/etf@6b05000} {
+	status = "disabled";
+};
+
+&{/soc@0/replicator@6b06000} {
+	status = "disabled";
+};
+
+&{/soc@0/tpdm@6c08000} {
+	status = "disabled";
+};
+
+&{/soc@0/funnel@6c0b000} {
+	status = "disabled";
+};
+
+&{/soc@0/funnel@6c2d000} {
+	status = "disabled";
+};
+
+&{/soc@0/etm@7040000} {
+	status = "disabled";
+};
+
+&{/soc@0/etm@7140000} {
+	status = "disabled";
+};
+
+&{/soc@0/etm@7240000} {
+	status = "disabled";
+};
+
+&{/soc@0/etm@7340000} {
+	status = "disabled";
+};
+
+&{/soc@0/etm@7440000} {
+	status = "disabled";
+};
+
+&{/soc@0/etm@7540000} {
+	status = "disabled";
+};
+
+&{/soc@0/etm@7640000} {
+	status = "disabled";
+};
+
+&{/soc@0/etm@7740000} {
+	status = "disabled";
+};
+
+&{/soc@0/funnel@7800000} {
+	status = "disabled";
+};
+
+&{/soc@0/funnel@7810000} {
+	status = "disabled";
+};
+

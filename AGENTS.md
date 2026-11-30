@@ -38,6 +38,11 @@ initial port before making one evidence-backed fix at a time.
   `Signed-off-by`. For Linux submissions the human contributor certifies the
   DCO and adds their own sign-off. Agents must never add a sign-off. Follow
   the kernel's `Assisted-by` guidance for assisted patches.
+- Commit with the host's Git and the identity in its configuration, never as
+  an agent or a sandbox user. Do not override the author or committer
+  (`--author`, `-c user.*`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*`); if the host has
+  no `user.name` or `user.email`, ask the contributor. Credit agents only
+  with `Assisted-by`.
 
 ## Host verification
 

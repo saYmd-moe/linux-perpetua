@@ -1,0 +1,122 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Build the TB371FC log channel and pack a test boot image on the stock
+# boot_a template, then check the result independently. Host only: nothing
+# here touches the device. See README for the environment.
+#   KERNEL=stock (default)  Lenovo's kernel from the template (control run)
+#   KERNEL=/path/to/Image   any other kernel
+#   MODE=dry (default)      ABMARK=dry or write in /etc/logchan.conf
+#   NAME=c1 (default)       prefix of the new evidence directory
+set -euo pipefail
+L=$(cd "$(dirname "$0")" && pwd)
+SRC=$(cd "$L/../../.." && pwd)
+ANDROID_V2=$SRC/devices/boot/android-v2
+: "${TB_STOCK_BOOT:?}" "${TB_STATIC_BIN:?}" "${TB_MUSL_GCC:?}" "${TB_GEN_INIT_CPIO:?}"
+: "${TB_BUILD:?}" "${TB_EVIDENCE:?}"
+KEY=${TB_SSH_KEY:-$HOME/.ssh/id_ed25519.pub}
+KERNEL=${KERNEL:-stock}
+MODE=${MODE:-dry}
+NAME=${NAME:-c1}
+case $MODE in dry|write) ;; *) echo "MODE must be dry or write"; exit 2;; esac
+
+O=$TB_BUILD
+mkdir -p "$O/aarch64" "$O/x86"
+W=$(mktemp -d)
+trap 'rm -rf "$W"' EXIT
+
+[ -z "${TB_STOCK_BOOT_SHA:-}" ] ||
+	echo "$TB_STOCK_BOOT_SHA  $TB_STOCK_BOOT" | sha256sum --strict -c --quiet
+(cd "$TB_STATIC_BIN" && sha256sum --strict -c --quiet SHA256SUMS)
+
+# Tools: static aarch64 for the image, ASan/UBSan x86 for the tests.
+export REALGCC=${REALGCC:-aarch64-linux-gnu-gcc}
+WARN="-std=gnu11 -Wall -Wextra -Werror"
+for t in abmark reboot-to; do
+	$TB_MUSL_GCC -fno-link-libatomic $WARN -Os -static -o "$O/aarch64/$t" "$L/src/$t.c"
+	aarch64-linux-gnu-strip "$O/aarch64/$t"
+	gcc $WARN -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-o "$O/x86/$t" "$L/src/$t.c"
+done
+
+# Kernel.
+unpack_bootimg --boot_img "$TB_STOCK_BOOT" --out "$W/stock" > "$W/stock-header.txt"
+if [ "$KERNEL" = stock ]; then
+	cp "$W/stock/kernel" "$W/Image"
+	kdesc="stock kernel of the template"
+else
+	cp "$KERNEL" "$W/Image"
+	kdesc="$KERNEL"
+fi
+
+# Initramfs, built from a list: no root needed for the device nodes.
+echo "ABMARK=$MODE" > "$W/logchan.conf"
+cat > "$W/cpio.list" <<EOF
+dir /dev 0755 0 0
+nod /dev/console 0600 0 0 c 5 1
+nod /dev/kmsg 0644 0 0 c 1 11
+nod /dev/null 0666 0 0 c 1 3
+dir /bin 0755 0 0
+file /bin/busybox $TB_STATIC_BIN/busybox 0755 0 0
+file /bin/dropbearmulti $TB_STATIC_BIN/dropbearmulti 0755 0 0
+file /bin/abmark $O/aarch64/abmark 0755 0 0
+file /bin/reboot-to $O/aarch64/reboot-to 0755 0 0
+file /init $L/initramfs/init 0755 0 0
+dir /etc 0755 0 0
+file /etc/passwd $L/initramfs/etc/passwd 0644 0 0
+file /etc/group $L/initramfs/etc/group 0644 0 0
+file /etc/shells $L/initramfs/etc/shells 0644 0 0
+file /etc/shadow $L/initramfs/etc/shadow 0600 0 0
+file /etc/logchan.conf $W/logchan.conf 0644 0 0
+dir /etc/dropbear 0700 0 0
+dir /root 0700 0 0
+dir /root/.ssh 0700 0 0
+file /root/.ssh/authorized_keys $KEY 0600 0 0
+dir /proc 0755 0 0
+dir /sys 0755 0 0
+dir /run 0755 0 0
+dir /tmp 1777 0 0
+EOF
+"$TB_GEN_INIT_CPIO" -t 0 -o "$W/ramdisk.cpio" "$W/cpio.list"
+gzip -9 -n -c "$W/ramdisk.cpio" > "$W/ramdisk"
+
+# Evidence directory and boot image.
+mkdir -p "$TB_EVIDENCE"
+E=$(mktemp -d "$TB_EVIDENCE/$NAME-logchan-$MODE.XXXXXX")
+chmod 700 "$E"
+mkdir "$E/logs" "$E/src"
+"$ANDROID_V2" "$TB_STOCK_BOOT" "$W/Image" "$W/ramdisk" "$E/boot.img" \
+	--evidence "$E/logs/pack" > "$E/logs/pack.log" 2>&1
+
+# Independent checks: AVB, every payload against its input, header, size.
+avbtool verify_image --image "$E/boot.img" > "$E/logs/verify.log" 2>&1
+unpack_bootimg --boot_img "$E/boot.img" --out "$W/u" > "$E/logs/header.txt"
+cmp "$W/u/kernel" "$W/Image"
+cmp "$W/u/ramdisk" "$W/ramdisk"
+cmp "$W/u/dtb" "$W/stock/dtb"
+[ "$(stat -c %s "$E/boot.img")" = "$(stat -c %s "$TB_STOCK_BOOT")" ]
+diff <(grep -v -E '^(kernel_size|ramdisk size)' "$W/stock-header.txt") \
+	<(grep -v -E '^(kernel_size|ramdisk size)' "$E/logs/header.txt") > "$E/logs/header.diff"
+zcat "$W/u/ramdisk" | cpio -t -v --quiet > "$E/logs/ramdisk-listing.txt"
+zcat "$W/u/ramdisk" | cpio -i --to-stdout --quiet etc/logchan.conf > "$E/logs/logchan.conf"
+grep -qx "ABMARK=$MODE" "$E/logs/logchan.conf"
+file "$O"/aarch64/* > "$E/logs/file.log"
+! grep -v 'statically linked' "$E/logs/file.log"
+cp -r "$L/initramfs" "$L/src" "$W/cpio.list" "$E/src/"
+{
+	echo "source    $(git -C "$SRC" rev-parse HEAD)$(git -C "$SRC" diff --quiet HEAD -- || echo ' (dirty)')"
+	echo "kernel    $(sha256sum < "$W/Image" | cut -d' ' -f1)  ($kdesc)"
+	echo "ramdisk   $(sha256sum < "$W/ramdisk" | cut -d' ' -f1)  (logchan, ABMARK=$MODE)"
+	echo "init      $(sha256sum < "$L/initramfs/init" | cut -d' ' -f1)"
+	echo "abmark    $(sha256sum < "$O/aarch64/abmark" | cut -d' ' -f1)"
+	echo "reboot-to $(sha256sum < "$O/aarch64/reboot-to" | cut -d' ' -f1)"
+	echo "busybox   $(sha256sum < "$TB_STATIC_BIN/busybox" | cut -d' ' -f1)"
+	echo "dropbear  $(sha256sum < "$TB_STATIC_BIN/dropbearmulti" | cut -d' ' -f1)"
+	echo "sshkey    $(sha256sum < "$KEY" | cut -d' ' -f1)"
+	echo "template  $(sha256sum < "$TB_STOCK_BOOT" | cut -d' ' -f1)"
+	echo "boot.img  $(sha256sum < "$E/boot.img" | cut -d' ' -f1)"
+} > "$E/manifest.txt"
+(cd "$E" && sha256sum boot.img > SHA256SUMS)
+cat "$E/manifest.txt"
+tail -1 "$E/logs/verify.log"
+[ -s "$E/logs/header.diff" ] && echo "header differs from the template:" && cat "$E/logs/header.diff"
+echo "evidence: $E"

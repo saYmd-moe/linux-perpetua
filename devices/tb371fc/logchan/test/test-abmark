@@ -1,0 +1,146 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Offline tests of abmark (x86 ASan/UBSan build from ../build) on a sparse
+# disk rebuilt from saved GPT copies of the LUN holding boot_a, checked with
+# the independent gptimg.py. Host only.
+#   TB_BUILD=... TB_GPT_PRIMARY=... TB_GPT_BACKUP=... test-abmark
+set -uo pipefail
+T=$(cd "$(dirname "$0")" && pwd)
+AB=${TB_BUILD:?}/x86/abmark
+PY="python3 -I $T/gptimg.py"
+: "${TB_GPT_PRIMARY:?}" "${TB_GPT_BACKUP:?}"
+W=$(mktemp -d)
+trap 'rm -rf "$W"' EXIT
+export ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
+pass=0 fail=0
+ok() { echo "PASS $*"; pass=$((pass + 1)); }
+bad() { echo "FAIL $*"; fail=$((fail + 1)); }
+field() { $PY show "$1" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d[sys.argv[1]][sys.argv[2]][sys.argv[3]])' "$2" "$3" "$4"; }
+valid() { $PY show "$1" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); sys.exit(not all(d[c][k] for c in ("primary","backup") for k in ("hdr_ok","ents_ok")))'; }
+run() { # expected-rc label args...
+	want=$1 label=$2
+	shift 2
+	out=$("$AB" "$@" 2>&1)
+	rc=$?
+	echo "$out" | sed 's/^/    /'
+	if echo "$out" | grep -qE 'runtime error|AddressSanitizer|LeakSanitizer'; then
+		bad "$label: sanitizer report"
+	elif [ $rc != "$want" ]; then
+		bad "$label: rc $rc, want $want"
+	else
+		ok "$label (rc $rc)"
+	fi
+}
+same() { cmp -s "$1" "$2" && ok "$3: image unchanged" || bad "$3: image CHANGED"; }
+
+# Only these bytes may change: boot_a's attributes and the two CRCs, per copy.
+only_expected() { # orig new label
+	idx=$(field "$1" primary boot_a index)
+	last=$($PY show "$1" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["last_lba"])')
+	cmp -l "$1" "$2" | awk '{print $1 - 1}' | python3 -I -c '
+import sys
+idx, last = int(sys.argv[1]), int(sys.argv[2]); ss = 4096
+allowed = set()
+for hdr, ents in ((1, 2), (last, last - 4)):
+    allowed |= set(range(ents * ss + idx * 128 + 48, ents * ss + idx * 128 + 56))
+    allowed |= set(range(hdr * ss + 16, hdr * ss + 20)) | set(range(hdr * ss + 88, hdr * ss + 92))
+diff = [int(x) for x in sys.stdin]
+extra = [x for x in diff if x not in allowed]
+print(f"    {len(diff)} bytes differ, {len(extra)} outside the allowed set")
+sys.exit(1 if extra or not diff else 0)' "$idx" "$last" && ok "$3: only boot_a attr + CRCs changed" || bad "$3: unexpected bytes changed"
+}
+
+$PY build "$W/saved.img" "$TB_GPT_PRIMARY" "$TB_GPT_BACKUP"
+valid "$W/saved.img" && ok "saved GPT rebuilt, both copies valid" || bad "saved GPT invalid"
+"$AB" status "$W/saved.img" | sed 's/^/    /'
+# The device after one failed boot of a new image: active, retry 3, not successful.
+cp --sparse=always "$W/saved.img" "$W/base.img"
+$PY set "$W/base.img" boot_a 0x001f000000000000
+valid "$W/base.img" && ok "base: retry 3, not successful" || bad "base invalid"
+START=$(field "$W/base.img" primary boot_a start512)
+SIZE=$(field "$W/base.img" primary boot_a size512)
+echo "    boot_a start $START size $SIZE (512-byte units)"
+run 0 "status base" status "$W/base.img"
+
+t=$W/t.img
+cp --sparse=always "$W/base.img" "$t"
+prev=$W/prev.img
+for s in 5 6 7; do
+	cp --sparse=always "$t" "$prev"
+	run 0 "mark $s" mark "$t" "$START" "$SIZE" $s
+	valid "$t" && ok "mark $s: both copies valid" || bad "mark $s: invalid"
+	for c in primary backup; do
+		r=$(field "$t" $c boot_a retry) su=$(field "$t" $c boot_a successful)
+		ac=$(field "$t" $c boot_a active) pr=$(field "$t" $c boot_a priority)
+		ub=$(field "$t" $c boot_a unbootable) bb=$(field "$t" $c boot_b attr)
+		[ "$r$su$ac$pr$ub" = "${s}1130" ] && [ "$bb" = 0xf3000000000000 ] &&
+			ok "mark $s: $c boot_a retry $r successful $su, boot_b untouched" ||
+			bad "mark $s: $c retry=$r successful=$su active=$ac prio=$pr unbootable=$ub boot_b=$bb"
+	done
+	only_expected "$prev" "$t" "mark $s"
+done
+cp --sparse=always "$t" "$prev"
+run 0 "mark 7 again" mark "$t" "$START" "$SIZE" 7
+same "$prev" "$t" "mark 7 again"
+
+for s in 0 4 8 x ""; do
+	cp --sparse=always "$W/base.img" "$t"
+	run 2 "stage '$s' refused" mark "$t" "$START" "$SIZE" "$s"
+	same "$W/base.img" "$t" "stage '$s'"
+done
+
+cp --sparse=always "$W/base.img" "$t"
+run 3 "wrong start" mark "$t" $((START + 8)) "$SIZE" 5
+same "$W/base.img" "$t" "wrong start"
+run 3 "wrong size" mark "$t" "$START" $((SIZE - 8)) 5
+same "$W/base.img" "$t" "wrong size"
+
+for which in primary backup; do
+	for what in hdr entries; do
+		cp --sparse=always "$W/base.img" "$t"
+		$PY poke "$t" $which $what
+		cp --sparse=always "$t" "$prev"
+		run 3 "corrupt $which $what" mark "$t" "$START" "$SIZE" 5
+		same "$prev" "$t" "corrupt $which $what"
+	done
+done
+
+cp --sparse=always "$W/base.img" "$t"
+$PY set "$t" boot_a 0x002f000000000000 backup
+cp --sparse=always "$t" "$prev"
+run 3 "backup differs" mark "$t" "$START" "$SIZE" 5
+same "$prev" "$t" "backup differs"
+
+for attr in 0x009f000000000000 0x001b000000000000; do
+	cp --sparse=always "$W/base.img" "$t"
+	$PY set "$t" boot_a $attr
+	cp --sparse=always "$t" "$prev"
+	run 3 "boot_a $attr (unbootable or inactive)" mark "$t" "$START" "$SIZE" 5
+	same "$prev" "$t" "boot_a $attr"
+done
+
+cp --sparse=always "$W/base.img" "$t"
+$PY rename "$t" boot_b boot_a
+cp --sparse=always "$t" "$prev"
+run 3 "two boot_a entries" mark "$t" "$START" "$SIZE" 5
+same "$prev" "$t" "two boot_a entries"
+
+cp --sparse=always "$W/base.img" "$t"
+$PY rename "$t" boot_a boot_ab
+cp --sparse=always "$t" "$prev"
+run 3 "no boot_a (boot_ab)" mark "$t" "$START" "$SIZE" 5
+same "$prev" "$t" "no boot_a"
+
+cp --sparse=always "$W/base.img" "$t"
+export ABMARK_SECTOR=512
+run 3 "512-byte sectors" mark "$t" "$START" "$SIZE" 5
+unset ABMARK_SECTOR
+same "$W/base.img" "$t" "512-byte sectors"
+truncate -s 1G "$t"
+run 3 "truncated disk (backup not at the end)" mark "$t" "$START" "$SIZE" 5
+head -c 65536 /dev/zero > "$W/zero.img"
+run 3 "no GPT" status "$W/zero.img"
+run 2 "usage" frobnicate "$W/zero.img"
+
+echo "abmark offline tests: $pass passed, $fail failed"
+[ $fail = 0 ]

@@ -1,0 +1,201 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0-only
+# TB371FC log channel: the whole early userspace of the C1/M1 test images.
+#
+# Stays PID 1 and mounts no storage. It brings up a USB gadget (NCM network
+# and two ACM serials), sends the kernel log out through it, and records how
+# far the boot got in the boot_a GPT entry with abmark (successful, and the
+# stage as the retry count), when /etc/logchan.conf says ABMARK=write:
+#   5  userspace runs and the UFS disk holding boot_a is visible
+#   6  a UDC appeared and the gadget is bound to it
+#   7  the host configured the gadget
+# With ABMARK=dry it only logs what it would record.
+#
+# Host side: NCM 192.168.77.2/30 (host .1), SSH on 22, the raw kernel log
+# on TCP 2000; ACM "log" streams the same log, ACM "sh" is a root shell.
+# It works without devtmpfs and ECM, which Lenovo's 4.19 kernel lacks.
+export PATH=/bin
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mkdir -p /run /tmp /sys/kernel/config
+mount -t tmpfs -o mode=0755 tmpfs /run
+if mount -t devtmpfs devtmpfs /dev 2>/dev/null; then
+	devfs=devtmpfs
+else
+	# No devtmpfs: keep the initramfs /dev (console, kmsg, null) and let
+	# mdev create the rest from sysfs, now and as devices appear.
+	devfs=mdev
+	echo /bin/mdev > /proc/sys/kernel/hotplug
+	mdev -s
+fi
+# Userspace lines in the kernel log are rate limited by default.
+echo on > /proc/sys/kernel/printk_devkmsg 2>/dev/null
+log=/dev/kmsg
+[ -c $log ] || log=/dev/console
+[ -c $log ] || log=/dev/null
+exec </dev/null >>$log 2>&1
+
+ABMARK=dry
+[ -r /etc/logchan.conf ] && . /etc/logchan.conf
+mark() {
+	echo "tb-logchan: $*" > /dev/kmsg
+	echo "$(cut -d' ' -f1 /proc/uptime) $*" >> /run/logchan.log
+}
+rescan() { [ $devfs = mdev ] && mdev -s; }
+mark "started on $(uname -r), dev $devfs, abmark $ABMARK"
+
+# --- USB gadget -------------------------------------------------------
+host_mac=02:54:42:37:31:01
+dev_mac=02:54:42:37:31:02
+g=/sys/kernel/config/usb_gadget/tb
+mount -t configfs configfs /sys/kernel/config
+mkdir -p $g/strings/0x409 $g/configs/c.1/strings/0x409
+echo 0x1d6b > $g/idVendor
+echo 0x0104 > $g/idProduct
+echo 0x0200 > $g/bcdUSB
+# The device version names the kernel: 4.19 is 0x0419, 7.3 is 0x0703.
+set -- $(uname -r | sed -n 's/^\([0-9]*\)\.\([0-9]*\).*/\1 \2/p')
+printf '0x%02d%02d\n' ${1:-0} ${2:-0} > $g/bcdDevice
+# Interface associations (NCM, ACM) under the miscellaneous class.
+echo 0xef > $g/bDeviceClass
+echo 0x02 > $g/bDeviceSubClass
+echo 0x01 > $g/bDeviceProtocol
+echo tb371fc-logchan > $g/strings/0x409/serialnumber
+echo "Linux $(uname -r)" > $g/strings/0x409/manufacturer
+echo "TB371FC log channel" > $g/strings/0x409/product
+echo "NCM + ACM log + ACM shell" > $g/configs/c.1/strings/0x409/configuration
+echo 250 > $g/configs/c.1/MaxPower
+# The NCM addresses can only be set before the function is linked.
+for f in ncm.net acm.log acm.sh; do
+	mkdir $g/functions/$f || { mark "function $f FAILED"; continue; }
+	if [ $f = ncm.net ]; then
+		echo $host_mac > $g/functions/$f/host_addr
+		echo $dev_mac > $g/functions/$f/dev_addr
+	fi
+	ln -s $g/functions/$f $g/configs/c.1/$f && mark "function $f ok"
+done
+log_tty=/dev/ttyGS$(cat $g/functions/acm.log/port_num 2>/dev/null)
+sh_tty=/dev/ttyGS$(cat $g/functions/acm.sh/port_num 2>/dev/null)
+
+udc=
+for i in $(seq 60); do
+	udc=$(ls /sys/class/udc 2>/dev/null | head -n 1)
+	[ -n "$udc" ] && break
+	sleep 1
+done
+if [ -n "$udc" ] && echo "$udc" > $g/UDC; then
+	mark "gadget bound to $udc after ${i}s"
+else
+	mark "no UDC after 60s: $(ls /sys/class/udc 2>&1)"
+fi
+rescan
+
+# --- Channels ---------------------------------------------------------
+ifname=$(cat $g/functions/ncm.net/ifname 2>/dev/null)
+ip link set lo up
+if [ -n "$udc" ] && ip address add 192.168.77.2/30 dev "$ifname" && ip link set "$ifname" up; then
+	mark "NCM $ifname at 192.168.77.2/30"
+else
+	mark "NCM interface '$ifname' not configured"
+fi
+mkdir -p /dev/pts /etc/dropbear
+mount -t devpts -o mode=0620,ptmxmode=0666 devpts /dev/pts
+[ -e /dev/ptmx ] || ln -s pts/ptmx /dev/ptmx
+dropbearmulti dropbear -R -E -s -p 192.168.77.2:22 -P /run/dropbear.pid
+mark "dropbear rc=$?"
+# The raw kernel log, whole buffer first, to every TCP client on port 2000
+# (-lk -e forks one cat per connection).
+( while :; do nc -lk -p 2000 -e cat /dev/kmsg; sleep 1; done ) &
+# The same on the ACM "log" port, and a root shell on the ACM "sh" port.
+( while :; do
+	if [ -c $log_tty ]; then
+		stty -F $log_tty raw -echo 2>/dev/null
+		cat /dev/kmsg > $log_tty
+	fi
+	sleep 1
+done ) &
+( while :; do
+	[ -c $sh_tty ] && setsid sh -c "exec sh -i <$sh_tty >$sh_tty 2>&1"
+	sleep 2
+done ) &
+mark "log on TCP 2000 and $log_tty, shell on $sh_tty"
+
+# --- Stage record -----------------------------------------------------
+disk= start= size=
+find_boot_a() {
+	n=0
+	for u in /sys/class/block/*/uevent; do
+		grep -qx 'PARTNAME=boot_a' "$u" 2>/dev/null || continue
+		n=$((n + 1))
+		p=${u%/uevent}
+		real=$(readlink -f "$p")
+		dname=${real%/*}
+		dname=${dname##*/}
+		start=$(cat "$p/start")
+		size=$(cat "$p/size")
+	done
+	[ $n = 1 ] || return 1
+	[ -b /dev/$dname ] || mknod /dev/$dname b $(tr ':' ' ' < /sys/class/block/$dname/dev)
+	disk=/dev/$dname
+}
+usb_stage() {
+	if [ -z "$udc" ] || [ -z "$(cat $g/UDC 2>/dev/null)" ]; then
+		echo 5
+	elif [ "$(cat /sys/class/udc/$udc/state 2>/dev/null)" = configured ]; then
+		echo 7
+	else
+		echo 6
+	fi
+}
+recorded=0
+record() {
+	s=$(usb_stage)
+	[ $s -gt $recorded ] || return 0
+	echo "$s $(cut -d' ' -f1 /proc/uptime)" >> /run/stages
+	if [ "$ABMARK" = write ]; then
+		abmark mark $disk $start $size $s
+		mark "stage $s recorded, abmark rc=$?"
+	else
+		mark "stage $s (dry run: abmark mark $disk $start $size $s)"
+	fi
+	recorded=$s
+}
+for i in $(seq 60); do
+	find_boot_a && break
+	rescan
+	sleep 1
+done
+if [ -n "$disk" ]; then
+	mark "boot_a on $disk, start $start, size $size, after ${i}s"
+	abmark status $disk
+	record
+	for i in $(seq 60); do
+		[ $recorded -ge 7 ] && break
+		sleep 1
+		record
+	done
+else
+	mark "boot_a not found after 60s: nothing recorded"
+fi
+
+# --- Read-only probe, for the log -------------------------------------
+{
+	echo "== uname"; uname -a
+	echo "== cmdline"; cat /proc/cmdline
+	echo "== udc"
+	for u in /sys/class/udc/*; do echo "${u##*/} $(cat $u/state 2>/dev/null)"; done
+	echo "== stages"; cat /run/stages 2>/dev/null
+	echo "== disks"
+	for b in /sys/class/block/sd?; do
+		echo "${b##*/} $(cat $b/size) x512, sector $(cat $b/queue/logical_block_size)"
+	done
+	echo "== pstore"
+	mkdir -p /sys/fs/pstore
+	mount -t pstore pstore /sys/fs/pstore && ls -la /sys/fs/pstore
+	echo "== /dev/mem"; ls -l /dev/mem
+	echo "== iomem (reserved)"; grep -iE 'reserved|splash|ramoops' /proc/iomem
+} > /run/probe.txt 2>&1
+while read -r l; do mark "probe: $l"; done < /run/probe.txt
+mark "done; staying up"
+while :; do sleep 3600; done

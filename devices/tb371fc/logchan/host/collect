@@ -1,0 +1,56 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Read-only state collection from a running log channel session (4.19 or mainline).
+#   collect OUTDIR KNOWN_HOSTS
+# Only reads; mounts debugfs to read its summary files.
+set -uo pipefail
+C=${1:?usage: collect OUTDIR KNOWN_HOSTS}
+KH=${2:?}
+mkdir -p "$C"
+S() { ssh -o BatchMode=yes -o ConnectTimeout=5 -o UserKnownHostsFile="$KH" root@192.168.77.2 "$@"; }
+
+S cat /proc/iomem > "$C/iomem.txt"
+S cat /sys/firmware/fdt > "$C/fdt-runtime.dtb"
+S cat /proc/cmdline > "$C/cmdline.txt"
+S dmesg > "$C/dmesg.txt"
+S cat /proc/interrupts > "$C/interrupts.txt"
+S 'for f in linux,initrd-start linux,initrd-end; do
+	printf "%s 0x" $f; od -An -tx1 /proc/device-tree/chosen/$f | tr -d " \n"; echo
+done' > "$C/chosen-initrd.txt"
+
+S 'mountpoint -q /sys/kernel/debug || mount -t debugfs debugfs /sys/kernel/debug; ls /sys/kernel/debug' \
+	> "$C/debugfs-ls.txt" 2>&1
+for f in memblock/memory memblock/reserved regulator/regulator_summary clk/clk_summary gpio \
+	 wakeup_sources usb/devices; do
+	S "cat /sys/kernel/debug/$f" > "$C/debugfs-${f//\//_}.txt" 2>&1
+done
+S 'for p in /sys/kernel/debug/pinctrl/*; do
+	echo "### $p"; cat $p/pinmux-pins 2>&1
+done' > "$C/debugfs-pinmux.txt" 2>&1
+S 'for p in /sys/kernel/debug/pinctrl/*; do
+	echo "### $p"; cat $p/pinconf-pins 2>&1
+done' > "$C/debugfs-pinconf.txt" 2>&1
+
+# Which driver took which device tree node.
+S 'for d in /sys/bus/platform/devices/*; do
+	c=$(tr "\0" " " < $d/of_node/compatible 2>/dev/null)
+	drv=$(basename "$(readlink $d/driver 2>/dev/null)" 2>/dev/null)
+	echo "${d##*/} | ${c:-} | ${drv:-<none>}"
+done' > "$C/platform-bindings.txt"
+S 'for d in /sys/bus/i2c/devices/*; do
+	echo "${d##*/} | $(cat $d/name 2>/dev/null) | $(basename "$(readlink $d/driver 2>/dev/null)" 2>/dev/null)"
+done; for d in /sys/bus/spi/devices/*; do
+	echo "spi ${d##*/} | $(cat $d/modalias 2>/dev/null) | $(basename "$(readlink $d/driver 2>/dev/null)" 2>/dev/null)"
+done' > "$C/i2c-spi.txt"
+S 'for d in /sys/class/drm/*; do
+	echo "### ${d##*/} status=$(cat $d/status 2>/dev/null) enabled=$(cat $d/enabled 2>/dev/null) dpms=$(cat $d/dpms 2>/dev/null)"
+	cat $d/modes 2>/dev/null
+done; for b in /sys/class/backlight/*; do
+	echo "### $b brightness=$(cat $b/brightness) max=$(cat $b/max_brightness) actual=$(cat $b/actual_brightness 2>/dev/null)"
+done' > "$C/display.txt" 2>&1
+S 'for d in /sys/class/typec/* /sys/class/usb_role/*; do
+	echo "### $d"; for a in $d/*; do [ -f $a ] && echo "${a##*/}=$(cat $a 2>/dev/null)"; done
+done; for p in /sys/class/power_supply/*; do echo "### $p"; cat $p/uevent; done' > "$C/usb-power.txt" 2>&1
+S 'cat /proc/meminfo; echo; cat /proc/cpuinfo | head -30; echo; ls -l /sys/class/block/' > "$C/misc.txt" 2>&1
+(cd "$C" && sha256sum ./* > SHA256SUMS)
+wc -c "$C"/* | sort -n | tail -n 40

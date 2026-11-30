@@ -1,0 +1,124 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Host side of the TB371FC log channel.
+#
+#   tb-logchan status      what the tablet is on USB right now
+#   tb-logchan setup       create the NetworkManager profile (once)
+#   tb-logchan watch DIR   record every USB change of the tablet; when the log
+#                          channel appears, configure its interface if needed
+#                          and capture its logs
+#
+# The tablet is recognised by serial only: tb371fc-logchan (the log channel)
+# or $TB_SERIAL (its bootloader, recovery and fastbootd), so no other USB
+# device or network is touched. WATCH_SECS and CAPTURE_SECS set durations.
+set -uo pipefail
+SERIAL_HW=${TB_SERIAL:-}
+SERIAL_LC=tb371fc-logchan
+HOST_MAC=02:54:42:37:31:01
+ADDR=192.168.77.2
+CON=tb371fc-logchan
+
+usb_now() {
+	for d in /sys/bus/usb/devices/*; do
+		[ -f "$d/idVendor" ] || continue
+		s=$(cat "$d/serial" 2>/dev/null)
+		[ "$s" = $SERIAL_LC ] || { [ -n "$SERIAL_HW" ] && [ "$s" = "$SERIAL_HW" ]; } || continue
+		echo "$(cat "$d/idVendor"):$(cat "$d/idProduct") bcd=$(cat "$d/bcdDevice")" \
+			"serial=$s product='$(cat "$d/product" 2>/dev/null)' port=${d##*/}"
+	done
+}
+
+# The network interface of the log channel, found through its USB device.
+tablet_iface() {
+	for d in /sys/bus/usb/devices/*; do
+		[ "$(cat "$d/serial" 2>/dev/null)" = $SERIAL_LC ] || continue
+		for n in "$d/${d##*/}":1.*/net/*; do
+			[ -e "$n" ] && echo "${n##*/}"
+		done
+	done | head -n 1
+}
+
+ssh_tb() {
+	ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new \
+		-o UserKnownHostsFile="$DIR/known_hosts" root@$ADDR "$@"
+}
+
+log() { echo "$(date +%T.%3N) $*" | tee -a "$DIR/usb-watch.log"; }
+
+fetch() { # suffix
+	ssh_tb 'cat /run/logchan.log; echo "== stages"; cat /run/stages;
+		echo "== probe"; cat /run/probe.txt' > "$DIR/device-$1.txt" 2>&1
+	ssh_tb dmesg > "$DIR/dmesg-$1.txt" 2>&1
+	log "fetched device-$1.txt ($(wc -l < "$DIR/device-$1.txt") lines)," \
+		"dmesg-$1.txt ($(wc -l < "$DIR/dmesg-$1.txt") lines)"
+}
+
+capture() {
+	log "log channel present; waiting for $ADDR"
+	for i in $(seq 60); do
+		ping -c 1 -W 1 $ADDR > /dev/null 2>&1 && break
+		# Lenovo's 4.19 ignores the gadget's host MAC, so the profile
+		# cannot match: configure the interface for this session only.
+		if [ $i = 10 ] && ifc=$(tablet_iface) && [ -n "$ifc" ]; then
+			log "configuring $ifc ($(cat /sys/class/net/$ifc/address)) for this session"
+			nmcli device modify "$ifc" ipv4.method manual ipv4.addresses 192.168.77.1/30 \
+				ipv4.never-default yes ipv6.method disabled 2>&1 | tee -a "$DIR/usb-watch.log"
+		fi
+	done
+	if ! ping -c 1 -W 1 $ADDR > /dev/null 2>&1; then
+		log "no answer from $ADDR after 60 tries"
+		return
+	fi
+	log "$ADDR answers after $i tries"
+	# The raw kernel log stream (TCP 2000), kept open for the whole watch.
+	timeout "${CAPTURE_SECS:-900}" bash -c "cat < /dev/tcp/$ADDR/2000" > "$DIR/kmsg-tcp.txt" 2>&1 &
+	fetch early
+	# The stage record and the probe finish within about two minutes.
+	sleep 150
+	fetch late
+}
+
+case ${1:-} in
+status)
+	usb_now
+	;;
+setup)
+	if nmcli -t -f NAME con show | grep -qx $CON; then
+		echo "profile $CON exists"
+	else
+		nmcli connection add type ethernet con-name $CON \
+			802-3-ethernet.mac-address $HOST_MAC \
+			ipv4.method manual ipv4.addresses 192.168.77.1/30 ipv4.never-default yes \
+			ipv6.method disabled connection.autoconnect yes \
+			connection.autoconnect-priority 100
+	fi
+	nmcli -f connection.id,802-3-ethernet.mac-address,ipv4.addresses con show $CON
+	;;
+watch)
+	DIR=${2:?usage: watch DIR}
+	mkdir -p "$DIR"
+	since=$(date '+%F %T')
+	log "watching for ${WATCH_SECS:-1200}s"
+	prev= captured=
+	end=$(($(date +%s) + ${WATCH_SECS:-1200}))
+	while [ "$(date +%s)" -lt $end ]; do
+		cur=$(usb_now)
+		if [ "$cur" != "$prev" ]; then
+			log "usb: ${cur:-<no tablet device>}"
+			prev=$cur
+		fi
+		if [ -z "$captured" ] && echo "$cur" | grep -q "serial=$SERIAL_LC"; then
+			captured=1
+			capture &
+		fi
+		sleep 0.5
+	done
+	wait
+	journalctl -k --since "$since" --no-pager > "$DIR/host-dmesg.txt"
+	log "done"
+	;;
+*)
+	sed -n '3,14p' "$0"
+	exit 2
+	;;
+esac

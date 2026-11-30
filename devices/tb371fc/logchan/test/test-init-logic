@@ -1,0 +1,87 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Runs the stage-record functions of initramfs/init (find_boot_a, usb_stage,
+# record) under a host busybox ash against a fake sysfs. Host only.
+#   test-init-logic BUSYBOX (a host build of busybox)
+set -uo pipefail
+BB=${1:?usage: test-init-logic BUSYBOX}
+L=$(cd "$(dirname "$0")/.." && pwd)
+W=$(mktemp -d)
+trap 'rm -rf "$W"' EXIT
+F=$W/root
+pass=0 fail=0
+check() { if [ "$2" = "$3" ]; then echo "PASS $1"; pass=$((pass + 1)); else echo "FAIL $1: got '$2', want '$3'"; fail=$((fail + 1)); fi; }
+
+# The functions, from 'disk= start= size=' up to the boot_a wait loop.
+awk '/^disk= start= size=/{on=1} on && /^for i in \$\(seq 60\); do$/{exit} on' "$L/initramfs/init" |
+	sed -e "s#/sys/#$F/sys/#g" -e "s#/run/#$F/run/#g" -e "s#/dev/\\\$dname#$F/dev/\$dname#g" \
+	    -e 's#\bmknod #echo mknod #' > "$W/funcs.sh"
+grep -q 'find_boot_a()' "$W/funcs.sh" && grep -q 'record()' "$W/funcs.sh" || { echo "FAIL extract"; exit 1; }
+
+mkdev() { # disk part partname start size
+	d=$F/sys/devices/soc/ufs/0:0:0:4/block/$1
+	mkdir -p "$d/$2" "$F/sys/class/block"
+	echo "8:64" > "$d/dev"
+	printf 'MAJOR=8\nMINOR=75\nDEVNAME=%s\nDEVTYPE=partition\nPARTNAME=%s\n' "$2" "$3" > "$d/$2/uevent"
+	echo "$4" > "$d/$2/start"
+	echo "$5" > "$d/$2/size"
+	ln -sfn "$d" "$F/sys/class/block/$1"
+	ln -sfn "$d/$2" "$F/sys/class/block/$2"
+}
+mkdir -p "$F/dev" "$F/run" "$F/sys/class/udc/a600000.usb" "$F/gadget"
+mkdev sde sde11 boot_a 1044528 196608
+mkdev sde sde12 boot_b 1241136 196608
+mkdev sda sda5 boot_ab 4096 8
+
+run() { # body
+	cat > "$W/t.sh" <<EOF
+mark() { echo "mark: \$*"; }
+abmark() { echo "abmark \$*"; }
+g=$F/gadget
+$(cat "$W/funcs.sh")
+$1
+EOF
+	"$BB" sh "$W/t.sh" 2>&1
+}
+
+out=$(run 'find_boot_a && echo "$disk $start $size"')
+check "find_boot_a picks the exact name" "$(echo "$out" | tail -n 1)" "$F/dev/sde 1044528 196608"
+
+mkdev sdf sdf3 boot_a 8 8
+out=$(run 'find_boot_a; echo "rc=$?"')
+check "find_boot_a refuses two boot_a" "$(echo "$out" | tail -n 1)" "rc=1"
+rm "$F/sys/class/block/sdf3"
+
+st=$F/sys/class/udc/a600000.usb/state
+out=$(run 'udc=; usb_stage')
+check "usb_stage without UDC" "$out" "5"
+: > "$F/gadget/UDC"
+out=$(run 'udc=a600000.usb; usb_stage')
+check "usb_stage with UDC, gadget unbound" "$out" "5"
+echo a600000.usb > "$F/gadget/UDC"
+echo default > "$st"
+out=$(run 'udc=a600000.usb; usb_stage')
+check "usb_stage bound, not configured" "$out" "6"
+echo configured > "$st"
+out=$(run 'udc=a600000.usb; usb_stage')
+check "usb_stage configured" "$out" "7"
+
+# record(): only upward, the right arguments, dry run writes nothing.
+seq_body='ABMARK=write; udc=a600000.usb; find_boot_a
+echo default > '"$st"'; record; record
+echo configured > '"$st"'; record
+echo suspended > '"$st"'; record
+echo "recorded=$recorded"'
+out=$(run "$seq_body")
+check "record calls abmark for 6 then 7 only" "$(echo "$out" | grep -c '^abmark mark')" "2"
+check "record argument for 6" "$(echo "$out" | grep '^abmark mark' | head -n 1)" "abmark mark $F/dev/sde 1044528 196608 6"
+check "record argument for 7" "$(echo "$out" | grep '^abmark mark' | tail -n 1)" "abmark mark $F/dev/sde 1044528 196608 7"
+check "record never goes down" "$(echo "$out" | tail -n 1)" "recorded=7"
+rm -f "$F/run/stages"
+out=$(run "${seq_body/ABMARK=write/ABMARK=dry}")
+check "dry run calls no abmark" "$(echo "$out" | grep -c '^abmark mark')" "0"
+check "dry run logs both stages" "$(echo "$out" | grep -c 'dry run: abmark mark')" "2"
+check "stages file has 6 and 7" "$(cut -d' ' -f1 "$F/run/stages" | tr '\n' ' ')" "6 7 "
+
+echo "init logic tests: $pass passed, $fail failed"
+[ $fail = 0 ]

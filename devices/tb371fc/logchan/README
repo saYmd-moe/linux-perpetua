@@ -1,0 +1,69 @@
+TB371FC log channel (debug only)
+================================
+
+A test initramfs that reports back over USB, and a way to see how far a
+boot got when USB never appears. Used to bring the first mainline kernel
+to userspace on the Lenovo Xiaoxin Pad Pro 12.7 (TB371FC). Not part of the
+device support; it lives on a debug branch.
+
+initramfs/init      busybox ash PID 1. Mounts no storage. Works on Lenovo's
+                    4.19 (no devtmpfs, no gadget ECM/ACM) and on mainline.
+                    USB gadget 1d6b:0104, serial tb371fc-logchan, device
+                    version = kernel major.minor (0x0419, 0x0703):
+                      NCM    192.168.77.2/30 (host .1), dropbear on :22,
+                             raw /dev/kmsg on TCP 2000
+                      ACM    "log" streams /dev/kmsg, "sh" is a root shell
+                             (mainline only; 4.19 has no gadget ACM)
+                    Then records a stage in the boot_a GPT entry with
+                    abmark when /etc/logchan.conf says ABMARK=write:
+                      5  userspace runs, the UFS LUN holding boot_a is seen
+                      6  a UDC appeared and the gadget is bound
+                      7  the host configured the gadget
+                    ABMARK=dry only logs what it would record.
+src/abmark.c        reads or sets the Qualcomm A/B flags of the boot_a GPT
+                    entry (bits 48-55: priority, active, retry, successful,
+                    unbootable). "mark" sets successful and retry = stage,
+                    writes primary then backup, reads both back past the
+                    page cache. Refuses anything unexpected (CRCs, copies
+                    differ, name not unique, start/size not as in sysfs,
+                    slot not active or unbootable, stage not 5-7).
+src/reboot-to.c     reboot with "bootloader" or "recovery" (busybox cannot)
+build               compiles the tools, packs the initramfs and a boot image
+                    on the stock boot_a template, and checks it on its own
+host/tb-logchan     host side: status, setup (NetworkManager profile), watch
+host/collect        read-only state collection over ssh
+test/               abmark against a rebuilt LUN GPT (gptimg.py checks it
+                    independently), and the init's stage logic in host ash
+
+Reading the stage without USB
+-----------------------------
+
+Flashing boot_a in ABL sets retry 7 and clears successful; every boot of a
+not-successful slot costs one retry, and at 0 the slot is unbootable (a
+later flash clears that again). After a failed boot, force the tablet into
+fastboot and read:
+
+  fastboot getvar slot-successful:a   no  -> never reached stage 5
+  fastboot getvar slot-retry-count:a  5/6/7 with successful yes -> stage
+
+Once a stage is written the slot is successful and boots cost nothing.
+
+Environment
+-----------
+
+build:   TB_STOCK_BOOT      stock boot_a image (template)
+         TB_STOCK_BOOT_SHA  optional expected SHA-256 of it
+         TB_STATIC_BIN      static aarch64 busybox and dropbearmulti, with
+                            SHA256SUMS
+         TB_MUSL_GCC        musl-gcc for static aarch64 tools
+         TB_GEN_INIT_CPIO   usr/gen_init_cpio from any kernel build
+         TB_BUILD           output directory for the compiled tools
+         TB_EVIDENCE        directory that receives the evidence directory
+         TB_SSH_KEY         root's authorized key (default
+                            ~/.ssh/id_ed25519.pub)
+         KERNEL=stock|IMAGE MODE=dry|write NAME=prefix
+host:    TB_SERIAL          the tablet's fastboot serial (optional; the log
+                            channel itself is matched by its own serial)
+tests:   TB_BUILD, TB_GPT_PRIMARY, TB_GPT_BACKUP (saved LUN GPT copies)
+
+Keep backups, serial numbers and logs out of this tree.

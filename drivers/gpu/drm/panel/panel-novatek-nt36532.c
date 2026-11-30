@@ -3,7 +3,9 @@
  * Novatek NT36532 DSI panels driven over two DSI links
  *
  * The panel takes one stripe of the frame on each link. Commands go to
- * both links at once; the host takes care of that.
+ * both links at once; the host takes care of that. When each link has a
+ * DSI host of its own, the second host is at the end of the panel's port 1
+ * and gets a DSI device of its own, which only configures that host.
  */
 
 #include <linux/delay.h>
@@ -11,6 +13,7 @@
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_graph.h>
 #include <linux/regulator/consumer.h>
 
 #include <drm/display/drm_dsc.h>
@@ -23,12 +26,18 @@
 struct nt36532_desc {
 	const struct drm_display_mode *mode;
 	unsigned long hs_rate;
+	unsigned long mode_flags;
 	void (*init)(struct mipi_dsi_multi_context *ctx);
+	/* The host must be up before the panel is prepared. */
+	bool prepare_prev_first;
+	/* The host leaves the PPS and turning compression on to the panel. */
+	bool send_pps;
 };
 
 struct nt36532 {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
+	struct mipi_dsi_device *dsi1;
 	const struct nt36532_desc *desc;
 	struct regulator *vddi;
 	struct regulator *avdd;
@@ -148,6 +157,13 @@ static int nt36532_prepare(struct drm_panel *panel)
 	mipi_dsi_msleep(&ctx, 150);
 	mipi_dsi_dcs_set_display_on_multi(&ctx);
 	mipi_dsi_msleep(&ctx, 20);
+	if (nt->desc->send_pps) {
+		struct drm_dsc_picture_parameter_set pps;
+
+		drm_dsc_pps_payload_pack(&pps, &nt->dsc);
+		mipi_dsi_picture_parameter_set_multi(&ctx, &pps);
+		mipi_dsi_compression_mode_multi(&ctx, true);
+	}
 	if (ctx.accum_err) {
 		ret = ctx.accum_err;
 		goto err_reset;
@@ -233,6 +249,41 @@ static int nt36532_dsc_init(struct nt36532 *nt)
 	return drm_dsc_compute_rc_parameters(dsc);
 }
 
+static void nt36532_setup_link(struct nt36532 *nt, struct mipi_dsi_device *dsi)
+{
+	dsi->lanes = 4;
+	dsi->hs_rate = nt->desc->hs_rate;
+	dsi->dsc = &nt->dsc;
+	dsi->format = MIPI_DSI_FMT_RGB888;
+	dsi->mode_flags = nt->desc->mode_flags;
+	mipi_dsi_set_drvdata(dsi, nt);
+}
+
+/* The host of the second link, when it is not the panel's own. */
+static int nt36532_add_second_link(struct nt36532 *nt)
+{
+	const struct mipi_dsi_device_info info = { .type = "nt36532-link1" };
+	struct device *dev = &nt->dsi->dev;
+	struct mipi_dsi_host *host;
+	struct device_node *np;
+
+	np = of_graph_get_remote_node(dev->of_node, 1, -1);
+	if (!np)
+		return 0;
+	host = of_find_mipi_dsi_host_by_node(np);
+	of_node_put(np);
+	if (!host)
+		return dev_err_probe(dev, -EPROBE_DEFER, "no host for the second link\n");
+
+	nt->dsi1 = devm_mipi_dsi_device_register_full(dev, host, &info);
+	if (IS_ERR(nt->dsi1))
+		return dev_err_probe(dev, PTR_ERR(nt->dsi1),
+				     "cannot add the second link\n");
+	nt36532_setup_link(nt, nt->dsi1);
+
+	return 0;
+}
+
 static int nt36532_probe(struct mipi_dsi_device *dsi)
 {
 	struct device *dev = &dsi->dev;
@@ -271,13 +322,11 @@ static int nt36532_probe(struct mipi_dsi_device *dsi)
 	if (ret)
 		return dev_err_probe(dev, ret, "no backlight\n");
 
-	dsi->lanes = 4;
-	dsi->hs_rate = nt->desc->hs_rate;
-	dsi->dsc = &nt->dsc;
-	dsi->format = MIPI_DSI_FMT_RGB888;
-	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_SYNC_PULSE |
-			  MIPI_DSI_MODE_LPM;
-	mipi_dsi_set_drvdata(dsi, nt);
+	nt36532_setup_link(nt, dsi);
+	ret = nt36532_add_second_link(nt);
+	if (ret)
+		return ret;
+	nt->panel.prepare_prev_first = nt->desc->prepare_prev_first;
 
 	drm_panel_add(&nt->panel);
 
@@ -285,6 +334,15 @@ static int nt36532_probe(struct mipi_dsi_device *dsi)
 	if (ret) {
 		drm_panel_remove(&nt->panel);
 		return dev_err_probe(dev, ret, "cannot attach to the host\n");
+	}
+	if (nt->dsi1) {
+		ret = mipi_dsi_attach(nt->dsi1);
+		if (ret) {
+			mipi_dsi_detach(dsi);
+			drm_panel_remove(&nt->panel);
+			return dev_err_probe(dev, ret,
+					     "cannot attach to the second host\n");
+		}
 	}
 
 	return 0;
@@ -294,6 +352,8 @@ static void nt36532_remove(struct mipi_dsi_device *dsi)
 {
 	struct nt36532 *nt = mipi_dsi_get_drvdata(dsi);
 
+	if (nt->dsi1)
+		mipi_dsi_detach(nt->dsi1);
 	mipi_dsi_detach(dsi);
 	drm_panel_remove(&nt->panel);
 }
@@ -310,6 +370,8 @@ static const struct drm_display_mode tb373fu_tianma_mode = {
 static const struct nt36532_desc tb373fu_tianma = {
 	.mode = &tb373fu_tianma_mode,
 	.hs_rate = 998137000,
+	.mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_SYNC_PULSE |
+		      MIPI_DSI_MODE_LPM,
 	.init = tb373fu_tianma_init,
 };
 

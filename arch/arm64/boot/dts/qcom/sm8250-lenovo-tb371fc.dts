@@ -14,6 +14,9 @@
 #include "pm8150l.dtsi"
 #include "pm8009.dtsi"
 
+#define TB371FC_STOCK_PANEL_BOOTARG \
+	"msm_drm.dsi_display0=qcom,mdss_dsi_panel_spinel_tianma_nt36532_dsc_3k_video:"
+
 / {
 	model = "Lenovo Xiaoxin Pad Pro 12.7 TB371FC";
 	compatible = "lenovo,tb371fc", "qcom,sm8250";
@@ -30,6 +33,12 @@
 
 		bootargs = "fw_devlink=permissive clk_ignore_unused pd_ignore_unused";
 		stdout-path = &framebuffer0;
+
+		fdt-handoff {
+			stock-compatible = "qcom,kona-qrd";
+			stock-bootargs = TB371FC_STOCK_PANEL_BOOTARG;
+			keep-initrd;
+		};
 
 		framebuffer0: framebuffer@9c000000 {
 			compatible = "simple-framebuffer";

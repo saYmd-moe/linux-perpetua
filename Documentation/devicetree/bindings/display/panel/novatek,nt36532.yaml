@@ -12,7 +12,8 @@ maintainers:
 description:
   The Novatek NT36532 is a display driver IC for tablet panels, fed by two
   DSI links, one per vertical stripe of the frame. The panel node sits on
-  the host that drives both links.
+  the host that drives both links or, when each link has a host of its own,
+  on the host of the first link, with the second host at the end of port 1.
 
 allOf:
   - $ref: panel-common.yaml#
@@ -21,6 +22,7 @@ properties:
   compatible:
     items:
       - enum:
+          - lenovo,tb371fc-tianma-nt36532
           - lenovo,tb373fu-tianma-nt36532
       - const: novatek,nt36532
 
@@ -33,6 +35,10 @@ properties:
   avee-supply: true
   reset-gpios: true
   backlight: true
+
+  ports:
+    $ref: panel-common-dual.yaml#/properties/ports
+    description: The two links, for a panel fed by two DSI hosts.
 
 required:
   - compatible
@@ -60,6 +66,45 @@ examples:
             avdd-supply = <&panel_avdd>;
             avee-supply = <&panel_avee>;
             backlight = <&backlight>;
+        };
+    };
+
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    dsi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        panel@0 {
+            compatible = "lenovo,tb371fc-tianma-nt36532", "novatek,nt36532";
+            reg = <0>;
+            reset-gpios = <&tlmm 69 GPIO_ACTIVE_LOW>;
+            vddi-supply = <&vreg_l14a_1p8>;
+            avdd-supply = <&panel_avdd>;
+            avee-supply = <&panel_avee>;
+            backlight = <&backlight>;
+
+            ports {
+                #address-cells = <1>;
+                #size-cells = <0>;
+
+                port@0 {
+                    reg = <0>;
+
+                    endpoint {
+                        remote-endpoint = <&dsi0_out>;
+                    };
+                };
+
+                port@1 {
+                    reg = <1>;
+
+                    endpoint {
+                        remote-endpoint = <&dsi1_out>;
+                    };
+                };
+            };
         };
     };
 ...

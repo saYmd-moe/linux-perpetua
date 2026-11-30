@@ -91,13 +91,15 @@ devices/boot holds one tool per boot chain that writes the images:
                   Usage: TEMPLATE IMAGE RAMDISK OUTPUT [EVIDENCE].
 
 
-  android-v2    Android header version 2: the kernel, ramdisk and one DTB,
+  android-v2    Android header version 2: the kernel, ramdisk and DTB section,
                 page aligned, for devices that keep the ramdisk in the boot
                 partition. Keeps the template's header, addresses, command
-                line, signer trailer and unsigned AVB. An LZ4-frame template
-                kernel is recompressed with the template's settings and its
-                arm64 text_offset adopts the template's; a raw arm64 Image
-                is used as it is. The template's DTB is kept unless --dtb
+                line and signer trailer, and refreshes its unsigned AVB hash.
+                An LZ4-frame template kernel is recompressed with the
+                template's settings and its arm64 text_offset adopts the
+                template's. A raw arm64 Image is used as it is, and a
+                signed vbmeta of its template is kept as it is. The
+                template's DTB section is kept unless --dtb
                 names a replacement. --tail writes a filesystem image after
                 the DTB, for the modules and firmware the kernel mounts from
                 the boot partition.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Write an Android version 2 boot image: kernel, ramdisk and one DTB.
+"""Write an Android version 2 boot image: kernel, ramdisk and DTBs.
 
 The device's own stock image is the template: its version 2 header fields,
 addresses, command line, AVB salt and properties are kept, and only the
@@ -10,7 +10,9 @@ The template's kernel format selects the packing path. An LZ4-frame kernel
 (Pixel 5a) is recompressed with the template's own settings and its arm64
 text_offset adopts the template's; a raw arm64 Image (Galaxy Tab S7 FE) is
 used as it is, and any signer trailer before the AVB blob is kept, moving
-after the tail when there is one.
+after the tail when there is one. Both paths refresh an unsigned AVB hash.
+A raw template whose vbmeta is signed keeps it as it is: it cannot be
+signed again here, and its boot digest then no longer matches.
 
 The template's DTB is kept unless --dtb names a replacement. A device whose
 kernel carries the tree it must boot (Pixel 5a) passes --dtb; a device whose
@@ -268,7 +270,7 @@ def parse_raw_layout(data, path):
 
 
 def pack_raw(template, image, ramdisk, dtb, tail, output, append, evidence):
-    """Keep the template's DTB, trailer and vbmeta, replacing kernel and ramdisk."""
+    """Keep the template's trailer and refresh its boot hash if unsigned."""
     stock = template.read_bytes()
     layout = parse_raw_layout(stock, template)
     img = image.read_bytes()
@@ -292,12 +294,10 @@ def pack_raw(template, image, ramdisk, dtb, tail, output, append, evidence):
         fail('the template has no DTB field to replace')
 
     trailer = stock[layout['trailer_offset']:layout['original_size']]
-    vbmeta = stock[layout['vbmeta_offset']:
-                   layout['vbmeta_offset'] + layout['vbmeta_size']]
-
     header = bytearray(stock[:PAGE])
     struct.pack_into('<I', header, 8, len(img))
     struct.pack_into('<I', header, 16, len(initrd))
+    struct.pack_into('<I', header, 1648, len(dtb_data))
     if append:
         cmdline = bytes(header[64:576]).split(b'\0', 1)[0].decode()
         cmdline = f'{cmdline} {append}'.strip()
@@ -316,6 +316,10 @@ def pack_raw(template, image, ramdisk, dtb, tail, output, append, evidence):
     body += tail
     body += trailer
     original_size = len(body)
+    vbmeta, refreshed = refresh_raw_avb(stock, layout, body)
+    if not refreshed:
+        print('android-v2: the template vbmeta is signed; kept as it is, its '
+              'boot digest no longer matches the image', file=sys.stderr)
     body += bytes(-original_size % PAGE)
     vbmeta_offset = len(body)
     packed = body + vbmeta
@@ -330,14 +334,22 @@ def pack_raw(template, image, ramdisk, dtb, tail, output, append, evidence):
         fail(f'{output}: packed image is not the template size')
 
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_bytes(packed)
-    if output.read_bytes() != packed:
-        fail(f'{output}: written image differs')
-
-    with tempfile.TemporaryDirectory(prefix='android-v2-verify-') as scratch:
+    with tempfile.TemporaryDirectory(prefix='android-v2-', dir=output.parent) as scratch:
+        candidate = Path(scratch) / 'boot.img'
+        candidate.write_bytes(packed)
+        if candidate.read_bytes() != packed:
+            fail(f'{output}: written image differs')
+        verified = b'not verified: the template vbmeta is signed and kept\n'
+        if refreshed:
+            verification = subprocess.run(
+                ['avbtool', 'verify_image', '--image', candidate],
+                capture_output=True)
+            if verification.returncode:
+                fail(f'avbtool verify_image failed: {verification.stderr.decode().strip()}')
+            verified = verification.stdout
         unpacked = Path(scratch) / 'unpacked'
         described = subprocess.run(
-            ['unpack_bootimg', '--boot_img', output, '--out', unpacked],
+            ['unpack_bootimg', '--boot_img', candidate, '--out', unpacked],
             check=True, capture_output=True).stdout
         if (unpacked / 'kernel').read_bytes() != img:
             fail(f'{output}: the unpacked kernel differs')
@@ -352,7 +364,7 @@ def pack_raw(template, image, ramdisk, dtb, tail, output, append, evidence):
         if trailer and packed[start + len(tail):
                               start + len(tail) + len(trailer)] != trailer:
             fail(f'{output}: the signer trailer is not after the tail')
-        info = subprocess.run(['avbtool', 'info_image', '--image', output],
+        info = subprocess.run(['avbtool', 'info_image', '--image', candidate],
                               check=True, capture_output=True).stdout
         record = {
             'bytes': len(packed),
@@ -364,17 +376,46 @@ def pack_raw(template, image, ramdisk, dtb, tail, output, append, evidence):
             'tail_sha256': sha(tail) if tail else None,
             'original_image_size': original_size,
             'vbmeta_offset': vbmeta_offset,
+            'avb_hash_refreshed': refreshed,
             'header_version': 2,
             'page_size': PAGE,
         }
+        try:
+            output.hardlink_to(candidate)
+        except FileExistsError:
+            fail(f'{output}: exists; refusing to replace it')
         if evidence:
             evidence.mkdir(parents=True, exist_ok=True)
             (evidence / 'boot-header.txt').write_bytes(described)
             (evidence / 'boot-avb.txt').write_bytes(info)
+            (evidence / 'boot-verification.txt').write_bytes(verified)
             (evidence / 'boot-format.json').write_text(
                 json.dumps(record, indent=2) + '\n')
     print(json.dumps({'output': str(output), 'sha256': record['sha256'],
                       'bytes': record['bytes']}))
+
+
+def refresh_raw_avb(stock, layout, body):
+    """The vbmeta for BODY, and whether its boot hash could be refreshed."""
+    start = layout['vbmeta_offset']
+    vbmeta = stock[start:start + layout['vbmeta_size']]
+    if vbmeta[:4] != b'AVB0':
+        fail("the template's AVB footer does not point at a vbmeta struct")
+    if struct.unpack_from('>I', vbmeta, 28)[0]:
+        return vbmeta, False
+    avb = parse_avb(stock)
+    if avb['hash_algorithm'] not in ('sha256', 'sha512'):
+        fail(f"unsupported AVB boot hash algorithm: {avb['hash_algorithm']}")
+    digest = hashlib.new(avb['hash_algorithm'], bytes.fromhex(avb['salt']))
+    digest.update(body)
+    if len(avb['digest']) != 2 * digest.digest_size:
+        fail('the template lacks a complete AVB boot hash digest')
+
+    vbmeta = bytearray(vbmeta)
+    struct.pack_into('>Q', vbmeta, avb['image_size_offset'], len(body))
+    start = avb['digest_offset']
+    vbmeta[start:start + digest.digest_size] = digest.digest()
+    return bytes(vbmeta), True
 
 
 def prepare_kernel(path, template):
@@ -413,13 +454,22 @@ def parse_avb(data):
     limit = min(len(aux), descriptors_offset + descriptors_size)
     while position + 16 <= limit:
         tag, following = struct.unpack_from('>QQ', aux, position)
+        end = position + 16 + following
+        if end > limit:
+            fail('the template has a truncated AVB descriptor')
         if tag == 2:
+            name_at = position + 132
+            if name_at > end:
+                fail('the template has a truncated AVB hash descriptor')
             image_size, = struct.unpack_from('>Q', aux, position + 16)
+            hash_algorithm = aux[position + 24:position + 56].split(b'\0', 1)[0].decode()
             partition_len, salt_len, digest_len = struct.unpack_from(
                 '>III', aux, position + 56)
-            name_at = position + 132
+            digest_at = name_at + partition_len + salt_len
+            if digest_at + digest_len > end:
+                fail('the template has a truncated AVB hash payload')
             name = aux[name_at:name_at + partition_len].decode()
-            salt = aux[name_at + partition_len:name_at + partition_len + salt_len]
+            salt = aux[name_at + partition_len:digest_at]
             if name == 'boot':
                 return {
                     'original_size': original_size,
@@ -427,10 +477,12 @@ def parse_avb(data):
                     'rollback_index_location': rollback_index_location,
                     'salt': salt.hex(),
                     'hash_image_size': image_size,
-                    'digest': aux[name_at + partition_len + salt_len:
-                                 name_at + partition_len + salt_len + digest_len].hex(),
+                    'digest': aux[digest_at:digest_at + digest_len].hex(),
+                    'hash_algorithm': hash_algorithm,
+                    'image_size_offset': 256 + auth_size + position + 16,
+                    'digest_offset': 256 + auth_size + digest_at,
                 }
-        position += 16 + following
+        position = end
     fail('the template has no AVB hash descriptor for the boot partition')
 
 
